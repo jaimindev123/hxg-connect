@@ -17,7 +17,15 @@ export interface TenantClaims {
   role: string;          // tenant role key
   name: string;
   imp?: { sid: string; mode: 'read_only' | 'full' };   // support session
+  rm?: 1;                // "keep me signed in" / phone: lasts 30 days and renews itself while used
+  sv?: number;           // users.session_version when issued; a password change bumps it
+  iat?: number;          // set by jwt: when it was issued
 }
+
+/** A remembered session lasts this long since it was last renewed, so
+ *  anyone who opens the app at least once a month stays signed in. */
+export const REMEMBER_SEC = 30 * 24 * 3600;
+export const SESSION_SEC = 12 * 3600;
 
 export interface InviteClaims { tid: string; uid: string }
 
@@ -34,8 +42,9 @@ export function verifyPlatform(token: string): PlatformClaims {
   return c;
 }
 
-export function signTenant(c: Omit<TenantClaims, 'realm'>, expiresInSec = 12 * 3600): string {
-  return jwt.sign({ ...c, realm: 'tenant' }, config.tenantJwtSecret,
+export function signTenant(c: Omit<TenantClaims, 'realm' | 'iat'>, expiresInSec = c.rm ? REMEMBER_SEC : SESSION_SEC): string {
+  const { iat: _drop, ...claims } = c as TenantClaims;
+  return jwt.sign({ ...claims, realm: 'tenant' }, config.tenantJwtSecret,
     { audience: 'tenant', issuer: ISSUER, expiresIn: expiresInSec });
 }
 

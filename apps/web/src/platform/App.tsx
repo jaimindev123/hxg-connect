@@ -309,6 +309,39 @@ function Settings() {
         <p className="muted small" style={{ marginBottom: 12 }}>HXG Connect's own accounts: the Razorpay account that bills your clients, and the email server that sends invitations. Each client connects their own calling, WhatsApp and payment accounts from their workspace settings.</p>
         <Integrations realm="platform" readOnly={role !== 'super_admin' && role !== 'admin_billing'} />
       </div>
+      {role === 'super_admin' && <MetaSetup />}
     </>
+  );
+}
+
+/** One-time setup of HXG Connect's own Meta app, so every client can press
+ *  "Continue with Facebook" instead of making a Meta app of their own. */
+function MetaSetup() {
+  const toast = useToast();
+  const m = useLoad<any>(() => platformApi.get('/platform/integrations/meta-setup'));
+  const copy = (v: string) => navigator.clipboard.writeText(v).then(() => toast('Copied'), () => toast('Copy it by hand', true));
+  const Row = ({ label, value }: { label: string; value: string }) => (
+    <div className="row" style={{ alignItems: 'center', marginBottom: 6 }}><span className="small muted" style={{ flex: 'none', width: 170 }}>{label}</span>
+      <code className="num" style={{ overflowWrap: 'anywhere' }}>{value}</code><button className="btn sm" style={{ flex: 'none' }} onClick={() => copy(value)}>Copy</button></div>);
+  if (!m.data) return null;
+  const x = m.data;
+  return (
+    <div className="section">
+      <div className="section-head"><h2>Meta setup (Facebook lead ads)</h2></div>
+      <div className="panel panel-pad">
+        {!x.https && <div className="alert bad">Meta only talks to https:// addresses. Set the domain above and serve it over https first.</div>}
+        <ol style={{ paddingLeft: 18, marginTop: 0 }}>
+          <li>At <a href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">developers.facebook.com/apps</a>, create a <b>Business</b> app owned by HXG Global's verified Business Manager, and add the <b>Facebook Login for Business</b> and <b>Webhooks</b> products.</li>
+          <li>Save its App ID and App secret above, under <b>Meta app</b>, and press Test.</li>
+          <li>App settings &gt; Basic: add <b>{x.app_domain}</b> to App domains, and your privacy policy and terms addresses.</li>
+          <li>Facebook Login &gt; Settings: add this to <b>Valid OAuth Redirect URIs</b>:<Row label="Redirect URI" value={x.oauth_redirect} /></li>
+          <li>Webhooks: choose <b>Page</b>, subscribe to <b>leadgen</b>, with:<Row label="Callback URL" value={x.webhook_url} />
+            {x.verify_token ? <Row label="Verify token" value={x.verify_token} /> : <p className="small overdue-text">Save the app secret first: the verify token is made from it.</p>}</li>
+          <li>App review: request <b>Advanced access</b> to pages_show_list, pages_read_engagement, pages_manage_metadata, pages_manage_ads, leads_retrieval and business_management, then switch the app to <b>Live</b>.
+            Until it's approved, only people with a role on the app (add yourself as a tester) can connect Pages.</li>
+        </ol>
+        <p className="small muted" style={{ marginBottom: 0 }}>When this is done, every client sees "Continue with Facebook" in Settings &gt; Lead capture.</p>
+      </div>
+    </div>
   );
 }

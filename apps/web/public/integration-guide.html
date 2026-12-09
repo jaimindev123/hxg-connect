@@ -238,8 +238,16 @@ function onFormSubmit(e) {
 <li><b>Direct push.</b> 99acres and MagicBricks set this up through your account manager; the screen writes that email for you.</li>
 </ul>
 
-<h2 id="meta">Facebook and Instagram lead ads</h2>
-<p>Built in: <b>Settings &gt; Integrations &gt; Facebook and Instagram lead ads</b>. Enter your Page ID, a long-lived Page token with <code>leads_retrieval</code>, and your Meta app secret; then add the webhook URL and verify token the screen shows to your Meta app and subscribe to <code>leadgen</code>.</p>
+<h2 id="meta">Facebook and Instagram lead ads <span class="tag solid">one click</span></h2>
+<ol>
+<li>In HXG Connect open <b>Settings &gt; Lead capture &gt; Facebook and Instagram lead ads</b> and press <b>Continue with Facebook</b>.</li>
+<li>Sign in with the Facebook account that is an admin of your business Page, and allow access to your Pages and leads.</li>
+<li>Back in HXG Connect, tick the Pages whose lead forms should come in, and press <b>Connect</b>.</li>
+</ol>
+<p>That's all: no Meta app, token, secret or webhook to set up. Every lead form on those Pages, on Facebook and Instagram, now arrives within seconds, assigned by your rules. Answers to your own questions ("When do you plan to buy?") are kept on the lead, along with the campaign and ad name.</p>
+<p>To check it, send a test lead with Meta's <a href="https://developers.facebook.com/tools/lead-ads-testing">Lead Ads Testing Tool</a>. The Settings card shows when each Page last sent a lead, and says so plainly if Facebook access was removed.</p>
+<p><b>A Page can belong to one HXG Connect workspace at a time.</b> If an agency manages your Page, the Page's admin can connect it from your workspace.</p>
+<p><b>Already using your own Meta app?</b> It keeps working: <b>Settings &gt; Integrations &gt; Facebook lead ads with your own Meta app (advanced)</b>.</p>
 
 <h2 id="google_ads">Google Ads lead forms</h2>
 <p>Built in: <b>Settings &gt; Integrations &gt; Google Ads lead forms</b>. Paste the webhook URL and key into the lead form asset in Google Ads and press <b>Send test data</b>.</p>

@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react';
-import { api, Realm } from './api';
+import { api, Realm, session } from './api';
 import { Field, Modal, useSubmit, useToast } from './ui';
 
 export function ChangePassword({ realm, onClose }: { realm: Realm; onClose: () => void }) {
@@ -9,7 +9,12 @@ export function ChangePassword({ realm, onClose }: { realm: Realm; onClose: () =
   const min = realm === 'platform' ? 12 : 10;
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (await run(() => api(realm, 'PATCH', realm === 'platform' ? '/platform/me/password' : '/me/password', { current, password: next }))) { toast('Password changed'); onClose(); }
+    const r = await run(() => api<{ ok: boolean; token?: string }>(realm, 'PATCH', realm === 'platform' ? '/platform/me/password' : '/me/password', { current, password: next }));
+    if (r) {
+      // Other devices are signed out; this one carries on with the new token.
+      if (r.token) session.renew(realm, r.token);
+      toast(r.token ? 'Password changed. You were signed out everywhere else.' : 'Password changed'); onClose();
+    }
   }
   return (
     <Modal title="Change password" onClose={onClose}

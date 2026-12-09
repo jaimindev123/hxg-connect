@@ -8,6 +8,9 @@ import Pipeline from './Pipeline';
 import MyDay from './MyDay';
 import Team from './Team';
 import Field_ from './Field';
+import Attendance from './Attendance';
+import AttendanceSettings from './AttendanceSettings';
+import { MetaConnect } from '../lib/MetaConnect';
 import { Integrations } from '../lib/Integrations';
 import { InventoryList, ProjectView } from './Inventory';
 import { BookingDetail, BookingsList } from './Bookings';
@@ -70,6 +73,7 @@ function Shell() {
     { to: '/inventory', ico: '▦', label: 'Inventory' },
     { to: '/bookings', ico: '₹', label: 'Bookings' },
     { to: '/field', ico: '⌖', label: 'Field team', locked: !me.features.field_tracking },
+    { to: '/attendance', ico: '▤', label: 'Attendance', locked: !me.features.field_tracking },
     ...(['owner', 'admin', 'sales_manager', 'finance'].includes(me.user.role) ? [{ to: '/partners', ico: '⚑', label: 'Partners', locked: !me.features.cp_portal }] : []),
     ...(['owner', 'admin', 'sales_manager', 'team_leader'].includes(me.user.role) || me.support_session ? [{ to: '/team', ico: '◎', label: 'Team' }] : []),
     ...(['owner', 'admin', 'sales_manager', 'team_leader', 'marketing', 'finance'].includes(me.user.role) || me.support_session ? [{ to: '/reports', ico: '◔', label: 'Reports' }] : []),
@@ -130,6 +134,7 @@ function Shell() {
               <Route path="bookings" element={<BookingsList />} />
               <Route path="bookings/:id" element={<BookingDetail />} />
               <Route path="field" element={<Field_ />} />
+              <Route path="attendance" element={<Attendance />} />
               <Route path="team" element={can('owner', 'admin', 'sales_manager', 'team_leader') ? <Team /> : NoAccess} />
               <Route path="reports" element={can('owner', 'admin', 'sales_manager', 'team_leader', 'marketing', 'finance') ? <Reports /> : NoAccess} />
               <Route path="partners" element={can('owner', 'admin', 'sales_manager', 'finance') ? <Partners /> : NoAccess} />
@@ -163,13 +168,14 @@ function Login() {
   const [ws, setWs] = useState(session.workspace() ?? '');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [remember, setRemember] = useState(true);
   const { busy, error, run } = useSubmit();
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!session.onSubdomain()) session.setWorkspace(ws);
-    const r = await run(() => tenantApi.post<{ token: string }>('/auth/login', { email, password }));
-    if (r) { session.set('tenant', r.token); nav((loc.state as { from?: string })?.from ?? '/', { replace: true }); }
+    const r = await run(() => tenantApi.post<{ token: string }>('/auth/login', { email, password, remember }));
+    if (r) { session.set('tenant', r.token, remember); nav((loc.state as { from?: string })?.from ?? '/', { replace: true }); }
   }
 
   return (
@@ -195,6 +201,10 @@ function Login() {
           <Field label="Password">
             <input className="input" type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" required />
           </Field>
+          <label className="small" style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '-4px 0 14px' }}>
+            <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />
+            Keep me signed in on this device <span className="faint">(untick on a shared computer)</span>
+          </label>
           <button className="btn primary block" disabled={busy || !email || !password || (!session.onSubdomain() && !ws)}>
             {busy ? 'Signing in…' : 'Sign in'}
           </button>
@@ -219,7 +229,7 @@ function AcceptInvite() {
     const ws = params.get('ws');
     if (ws) session.setWorkspace(ws);
     const r = await run(() => tenantApi.post<{ token: string }>('/auth/accept-invite', { token, password }));
-    if (r) { session.set('tenant', r.token); history.replaceState(null, '', '/invite'); nav('/', { replace: true }); }
+    if (r) { session.set('tenant', r.token, true); history.replaceState(null, '', '/invite'); nav('/', { replace: true }); }
   }
 
   return (
@@ -302,11 +312,17 @@ function Settings() {
 
   return (
     <>
-      <div className="page-head"><div className="grow"><h1>Settings</h1><p>Connected services, who can access this workspace, and your plan.</p></div></div>
+      <div className="page-head"><div className="grow"><h1>Settings</h1><p>Lead sources, attendance rules, connected services, who can access this workspace, and your plan.</p></div></div>
       <div className="section">
         <div className="section-head"><h2>Lead capture</h2></div>
+        <MetaConnect readOnly={!!me.support_session} />
         {!me.support_session && <><div className="section"><AssignmentRules /></div><ApiKeys /></>}
       </div>
+      {me.features.field_tracking && <div className="section">
+        <div className="section-head"><h2>Attendance</h2></div>
+        <p className="muted small" style={{ marginBottom: 12 }}>How check-ins become attendance: working days and hours, leave, holidays and pay. Changes apply to past days too, so a holiday added late or a leave approved afterwards fixes the record.</p>
+        <AttendanceSettings readOnly={!!me.support_session} />
+      </div>}
       <div className="section">
         <div className="section-head"><h2>Integrations</h2></div>
         <p className="muted small" style={{ marginBottom: 12 }}>Connect your own accounts. Keys are encrypted and never shown again after saving. You can add or change them any time.</p>

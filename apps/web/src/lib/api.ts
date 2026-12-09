@@ -1,5 +1,8 @@
-// One request function for both realms. Tokens live in sessionStorage (gone
-// when the tab closes) behind a strict CSP served by the API.
+// One request function for both realms. A client sign-in made with "Keep me
+// signed in" lives in localStorage and survives closing the browser; the
+// server renews it while it's used and ends it when the password changes.
+// Everything else (the console, a shared computer) lives in sessionStorage
+// and is gone when the tab closes. All of it behind a strict CSP.
 
 export type Realm = 'tenant' | 'platform' | 'partner';
 // Set at startup from /api/public/config. null = no domain yet.
@@ -18,17 +21,32 @@ export class ApiError extends Error {
   field(path: string) { return this.issues.find(i => i.path === path)?.message; }
 }
 
+const kept = (realm: Realm) => { try { return localStorage.getItem(K[realm]); } catch { return null; } };
 export const session = {
-  token: (realm: Realm) => sessionStorage.getItem(K[realm]),
-  set(realm: Realm, token: string) { sessionStorage.setItem(K[realm], token); },
-  clear(realm: Realm) { sessionStorage.removeItem(K[realm]); },
+  token: (realm: Realm) => sessionStorage.getItem(K[realm]) ?? (realm === 'platform' ? null : kept(realm)),
+  /** remember: keep it after the browser closes (client app only, never the console). */
+  set(realm: Realm, token: string, remember = false) {
+    if (remember && realm !== 'platform') { try { localStorage.setItem(K[realm], token); sessionStorage.removeItem(K[realm]); return; } catch { /* storage blocked: fall through */ } }
+    sessionStorage.setItem(K[realm], token);
+    try { localStorage.removeItem(K[realm]); } catch { /* fine */ }
+  },
+  /** Swap in a renewed token wherever the current one is kept. */
+  renew(realm: Realm, token: string) {
+    if (sessionStorage.getItem(K[realm])) sessionStorage.setItem(K[realm], token);
+    else if (kept(realm)) { try { localStorage.setItem(K[realm], token); } catch { /* fine */ } }
+  },
+  clear(realm: Realm) { sessionStorage.removeItem(K[realm]); try { localStorage.removeItem(K[realm]); } catch { /* fine */ } },
   /** Production: the subdomain (sunrise.hxgconnect.com). Dev: chosen at login. */
   workspace(): string | null {
     const host = location.hostname;
     if (BASE_DOMAIN && host.endsWith(`.${BASE_DOMAIN}`)) return host.slice(0, -(BASE_DOMAIN.length + 1));
-    return sessionStorage.getItem(K.workspace);
+    return sessionStorage.getItem(K.workspace) ?? (() => { try { return localStorage.getItem(K.workspace); } catch { return null; } })();
   },
-  setWorkspace(ws: string) { sessionStorage.setItem(K.workspace, ws.trim().toLowerCase()); },
+  setWorkspace(ws: string) {
+    const v = ws.trim().toLowerCase();
+    sessionStorage.setItem(K.workspace, v);
+    try { localStorage.setItem(K.workspace, v); } catch { /* fine */ }   // remembered for the sign-in box; not a credential
+  },
   onSubdomain: () => !!BASE_DOMAIN && location.hostname.endsWith(`.${BASE_DOMAIN}`),
   workspaceUrl: (ws: string) => (BASE_DOMAIN ? `https://${ws}.${BASE_DOMAIN}` : location.origin),
 };
@@ -65,6 +83,8 @@ export async function api<T = any>(realm: Realm, method: string, path: string, b
   } catch {
     throw new ApiError(0, 'network', 'Can\'t reach the server. Check your connection and try again.');
   }
+  const renewed = res.headers.get('x-renewed-token');
+  if (renewed && token && session.token(realm) === token) session.renew(realm, renewed);
   const text = await res.text();
   const data = text ? safeJson(text) : null;
   if (res.ok) return data as T;
@@ -82,6 +102,7 @@ export const tenantApi = {
   get: <T = any>(p: string) => api<T>('tenant', 'GET', p),
   post: <T = any>(p: string, b?: unknown) => api<T>('tenant', 'POST', p, b ?? {}),
   patch: <T = any>(p: string, b: unknown) => api<T>('tenant', 'PATCH', p, b),
+  put: <T = any>(p: string, b: unknown) => api<T>('tenant', 'PUT', p, b),
   del: <T = any>(p: string) => api<T>('tenant', 'DELETE', p),
 };
 export const partnerApi = {

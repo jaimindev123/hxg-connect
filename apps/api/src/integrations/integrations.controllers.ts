@@ -10,6 +10,7 @@ import { unseal } from '../common/crypto';
 import { audit, parse } from '../common/util';
 import { IntegrationsService, PlatformSettings, runtime } from './integrations.service';
 import { findProvider } from './catalog';
+import { metaReturnUrl, metaVerifyToken } from './meta';
 import { applyPayment } from '../tenant/inventory.controllers';
 import { config } from '../config';
 import { intakeLead, leadInputSchema } from '../tenant/lead-intake';
@@ -74,6 +75,21 @@ export class PlatformIntegrationsController {
 
   @Get()
   list(@Req() req: Request) { return this.svc.list('platform', null, originOf(req)); }
+
+  /** The three things to paste into the Meta app, once. */
+  @Get('meta-setup') @PlatformRoles('super_admin')
+  async metaSetup(@Req() req: Request) {
+    const c = await this.svc.credentials('platform', null, 'meta_app');
+    const host = runtime.baseDomain ? `https://admin.${runtime.baseDomain}` : originOf(req);
+    return {
+      saved: !!c?.secrets?.app_secret,
+      oauth_redirect: metaReturnUrl(originOf(req)),
+      webhook_url: `${host}/api/webhooks/meta`,
+      verify_token: c?.secrets?.app_secret ? metaVerifyToken(c.secrets.app_secret) : null,
+      app_domain: runtime.baseDomain ?? new URL(originOf(req)).hostname,
+      https: host.startsWith('https://'),
+    };
+  }
 
   @Put(':provider') @PlatformRoles('super_admin', 'admin_billing')
   async save(@Param('provider') p: string, @Body() body: unknown, @Req() req: Request) {

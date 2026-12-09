@@ -57,7 +57,7 @@ export async function createApp() {
   app.use(rateLimit, tenantHint);
   app.setGlobalPrefix('api');
   app.useGlobalFilters(new ProblemFilter());
-  app.enableCors({ origin: false });         // same-origin SPA; mobile apps don't need CORS
+  app.enableCors({ origin: false, exposedHeaders: ['x-renewed-token'] });   // same-origin SPA; mobile apps don't need CORS. The header matters only if a deployment turns CORS on.
   app.enableShutdownHooks();
 
   // Serve the built web app with SPA fallback, if it's there.

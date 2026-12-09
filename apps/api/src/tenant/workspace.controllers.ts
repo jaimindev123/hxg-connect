@@ -52,7 +52,7 @@ export class TenantAuthController {
     const ok = await this.db.withTenant(r.tid, async tx => {
       const u = (await tx.query(`SELECT password_hash FROM users WHERE id = $1 AND status = 'active' FOR UPDATE`, [r.uid])).rows[0];
       if (!u || fp(u.password_hash) !== r.v) return false;
-      await tx.query(`UPDATE users SET password_hash = $2 WHERE id = $1`, [r.uid, hash]);
+      await tx.query(`UPDATE users SET password_hash = $2, session_version = session_version + 1 WHERE id = $1`, [r.uid, hash]);
       return true;
     });
     if (!ok) throw new BadRequestException('This reset link was already used. Ask for a new one.');
@@ -62,7 +62,7 @@ export class TenantAuthController {
   /** Login happens on the client's subdomain: sunrise.hxgconnect.com */
   @Post('login') @HttpCode(200)
   async login(@Body() body: unknown, @Req() req: Request) {
-    const { email, password } = parse(z.object({ email: z.string().email(), password: z.string().min(1) }), body);
+    const { email, password, remember } = parse(z.object({ email: z.string().email(), password: z.string().min(1), remember: z.boolean().optional() }), body);
     if (!req.tenantHint) throw new BadRequestException('Open your company workspace URL to log in');
 
     const t = (await this.db.appNoTenant('SELECT id, name, status FROM resolve_tenant($1)', [req.tenantHint])).rows[0];
@@ -70,7 +70,7 @@ export class TenantAuthController {
     if (t.status === 'churned') throw new ForbiddenException({ code: 'workspace_suspended', message: 'This workspace is closed' });
 
     const u = (await this.db.withTenant(t.id, tx => tx.query(
-      `SELECT u.id, u.name, u.password_hash, u.status, r.key AS role
+      `SELECT u.id, u.name, u.password_hash, u.status, u.session_version AS sv, r.key AS role
        FROM users u JOIN roles r ON r.id = u.role_id WHERE u.email = $1`, [email]))).rows[0];
 
     const ok = await bcrypt.compare(password, u?.password_hash ?? DUMMY_HASH);
@@ -81,7 +81,7 @@ export class TenantAuthController {
     }
 
     return {
-      token: signTenant({ sub: u.id, tid: t.id, role: u.role, name: u.name }),
+      token: signTenant({ sub: u.id, tid: t.id, role: u.role, name: u.name, sv: u.sv, ...(remember ? { rm: 1 as const } : {}) }),
       user: { id: u.id, name: u.name, role: u.role },
       workspace: { id: t.id, name: t.name },
     };
@@ -101,11 +101,12 @@ export class TenantAuthController {
     const u = (await this.db.withTenant(inv.tid, tx => tx.query(
       `UPDATE users SET password_hash = $2, status = 'active'
        WHERE id = $1 AND status = 'invited'
-       RETURNING id, name, (SELECT key FROM roles WHERE roles.id = users.role_id) AS role`,
+       RETURNING id, name, session_version AS sv, (SELECT key FROM roles WHERE roles.id = users.role_id) AS role`,
       [inv.uid, hash]))).rows[0];
     if (!u) throw new BadRequestException('This invite was already used');
 
-    return { token: signTenant({ sub: u.id, tid: inv.tid, role: u.role, name: u.name }), user: u };
+    const { sv, ...user } = u;
+    return { token: signTenant({ sub: u.id, tid: inv.tid, role: u.role, name: u.name, sv, rm: 1 }), user };
   }
 }
 

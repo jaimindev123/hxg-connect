@@ -25,7 +25,8 @@ const LOW_ACCURACY_M = 100;
 const LATE_SYNC_MIN = 15;
 
 const checkinSchema = z.object({
-  type: z.enum(['day_start', 'day_end', 'site_visit_in', 'site_visit_out', 'meeting', 'adhoc']),
+  type: z.enum(['day_start', 'day_end', 'site_visit_in', 'site_visit_out', 'meeting', 'adhoc', 'custom']),
+  kind_id: z.string().uuid().optional(),                 // with type 'custom': one of the company's own check-in types
   lat: z.coerce.number().min(-90).max(90),
   lng: z.coerce.number().min(-180).max(180),
   accuracy_m: z.coerce.number().min(0).max(100000).optional(),
@@ -47,7 +48,7 @@ export class FieldController {
 
   /** Operator: selfie + location in one request, routed to their manager. */
   @Post('check-ins')
-  @UseInterceptors(FileInterceptor('selfie', { limits: { fileSize: 3 * 1024 * 1024, files: 1 } }))
+  @UseInterceptors(FileInterceptor('selfie', { limits: { fileSize: 10 * 1024 * 1024, files: 1 } }))   // the app sends ~200 KB; room for old queued photos
   async checkIn(@UploadedFile() file: Express.Multer.File | undefined, @Body() body: unknown, @Req() req: Request) {
     if (req.tenantUser!.imp) throw new ForbiddenException('Support sessions cannot check in');
     if (!file) throw new BadRequestException({ code: 'selfie_required', message: 'Take a selfie to check in' });
@@ -81,13 +82,20 @@ export class FieldController {
       if (b.lead_id && !(await findVisibleLead(tx, req.scope!, b.lead_id, { cols: 'l.id' }))) {
         throw new BadRequestException('Lead not found');
       }
+      // A company's own type. Removed since it was queued offline? Keep it by its name.
+      let kind: { id: string | null; name: string } | null = null;
+      if (b.type === 'custom') {
+        if (!b.kind_id) throw new BadRequestException({ code: 'kind_required', message: 'Pick what the check-in is for' });
+        const k = (await tx.query(`SELECT id, name FROM checkin_kinds WHERE id = $1`, [b.kind_id])).rows[0];
+        kind = k ? { id: k.id, name: k.name } : { id: null, name: 'Other' };
+      }
       const c = (await tx.query(
         `INSERT INTO field_checkins (tenant_id, user_id, manager_id, type, lead_id, selfie_key, captured_at,
-           lat, lng, accuracy_m, address, note, flags, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-         RETURNING id, type, status, flags, submitted_at, manager_id`,
+           lat, lng, accuracy_m, address, note, flags, status, kind_id, kind_name)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+         RETURNING id, type, kind_name, status, flags, submitted_at, manager_id`,
         [tenantId, req.tenantUser!.sub, me?.manager_id ?? null, b.type, b.lead_id ?? null, key, captured,
-         b.lat, b.lng, b.accuracy_m ?? null, b.address ?? null, b.note ?? null, flags, status])).rows[0];
+         b.lat, b.lng, b.accuracy_m ?? null, b.address ?? null, b.note || null, flags, status, kind?.id ?? null, kind?.name ?? null])).rows[0];
       await audit(tx, req, 'field.checked_in', 'field_checkin', c.id, { type: b.type, status });
       return c;
     });
@@ -98,7 +106,7 @@ export class FieldController {
   async feed(@Req() req: Request, @Query('date') date?: string, @Query('status') status?: string) {
     const day = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
     const rows = (await this.db.withTenant(req.tenant!.id, tx => tx.query(
-      `SELECT c.id, c.type, c.status, c.flags, c.captured_at, c.submitted_at, c.lat, c.lng, c.accuracy_m,
+      `SELECT c.id, c.type, c.kind_name, c.status, c.flags, c.captured_at, c.submitted_at, c.lat, c.lng, c.accuracy_m,
               c.address, c.note, c.selfie_key, u.id AS user_id, u.name AS user_name, l.name AS lead_name
        FROM field_checkins c JOIN users u ON u.id = c.user_id LEFT JOIN leads l ON l.id = c.lead_id
        WHERE ($1::uuid[] IS NULL OR c.user_id = ANY($1::uuid[]))
@@ -112,7 +120,7 @@ export class FieldController {
   @Get('team/live')
   async live(@Req() req: Request) {
     const rows = (await this.db.withTenant(req.tenant!.id, tx => tx.query(
-      `SELECT u.id, u.name, r.key AS role, c.id AS checkin_id, c.type, c.status, c.captured_at,
+      `SELECT u.id, u.name, r.key AS role, c.id AS checkin_id, c.type, c.kind_name, c.note, c.status, c.captured_at,
               c.lat, c.lng, c.accuracy_m, c.address, c.selfie_key
        FROM users u JOIN roles r ON r.id = u.role_id
        LEFT JOIN LATERAL (

@@ -7,6 +7,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../config';
 import { Db, Tx } from '../db/db.service';
+import { signTenant } from '../common/tokens';
 import { RequireFeature, TenantGuard, TenantRoles } from '../common/guards';
 import { unseal } from '../common/crypto';
 import { audit, normalizePhone, parse, phoneSchema } from '../common/util';
@@ -148,8 +149,11 @@ export class PasswordController {
     return this.db.withTenant(req.tenant!.id, async tx => {
       const u = (await tx.query(`SELECT password_hash FROM users WHERE id = $1`, [req.tenantUser!.sub])).rows[0];
       if (!u || !(await bcrypt.compare(b.current, u.password_hash ?? ''))) throw new BadRequestException({ code: 'wrong_password', message: 'Your current password is not right' });
-      await tx.query(`UPDATE users SET password_hash = $2 WHERE id = $1`, [req.tenantUser!.sub, await bcrypt.hash(b.password, 12)]);
-      return { ok: true };
+      const sv = (await tx.query(`UPDATE users SET password_hash = $2, session_version = session_version + 1 WHERE id = $1 RETURNING session_version`,
+        [req.tenantUser!.sub, await bcrypt.hash(b.password, 12)])).rows[0].session_version;
+      // Every other device is signed out; this one carries on with a new token.
+      const { sub, tid, role, name, rm } = req.tenantUser!;
+      return { ok: true, token: signTenant({ sub, tid, role, name, sv, ...(rm ? { rm } : {}) }) };
     });
   }
 }

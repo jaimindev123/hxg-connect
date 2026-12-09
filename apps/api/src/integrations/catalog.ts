@@ -160,8 +160,8 @@ export const CATALOG: ProviderDef[] = [
     verify: async () => ({ ok: null, detail: 'Saved. Pick a platform below, follow its steps, then press Send test.' }),
   },
   {
-    provider: 'facebook_leads', scope: 'tenant', category: 'lead_sources', label: 'Facebook and Instagram lead ads',
-    description: 'Leads from your Facebook and Instagram lead forms arrive here within seconds, assigned by your rules.',
+    provider: 'facebook_leads', scope: 'tenant', category: 'lead_sources', label: 'Facebook lead ads with your own Meta app (advanced)',
+    description: 'Only if you run your own Meta developer app. Most companies should use "Continue with Facebook" above instead: no app, token or secret needed.',
     docs: 'https://developers.facebook.com/docs/marketing-api/guides/lead-ads/retrieving',
     webhook: 'facebook',
     fields: [
@@ -182,7 +182,22 @@ export const CATALOG: ProviderDef[] = [
     webhook: 'google', fields: [],
     verify: async () => ({ ok: null, detail: 'Saved. In Google Ads, paste the webhook URL and key into your lead form and press "Send test data" to confirm.' }),
   },
-  // ----- platform: your billing and email -----
+  // ----- platform: your billing, email and the shared Meta app -----
+  {
+    provider: 'meta_app', scope: 'platform', category: 'lead_sources', label: 'Meta app (Facebook and Instagram lead ads)',
+    description: 'HXG Connect\'s own Meta app. With it saved, clients connect their Facebook Pages with one button instead of creating Meta apps and tokens.',
+    docs: 'https://developers.facebook.com/apps',
+    fields: [
+      { key: 'app_id', label: 'App ID', required: true, pattern: /^\d{8,20}$/, patternHint: 'Digits only, from App settings > Basic' },
+      { key: 'app_secret', label: 'App secret', secret: true, required: true, help: 'App settings > Basic. Used to sign people in and to trust incoming leads.' },
+      { key: 'config_id', label: 'Login configuration ID (optional)', pattern: /^\d{5,25}$/, patternHint: 'Digits only', help: 'Only if you use Facebook Login for Business: the configuration that asks for Pages and leads access.' },
+    ],
+    verify: (c, s) => guard('Meta', async () => {
+      const r = await probe(`${config.providerBase.graph}/v20.0/${c.app_id}?fields=name`, { authorization: `Bearer ${c.app_id}|${s.app_secret}` });
+      if (r.status === 400 || r.status === 401 || r.status === 403) return { ok: false, detail: 'Meta rejected this App ID and secret. Copy both again from App settings > Basic.' };
+      return verdictFromStatus('Meta', r.status, `Connected to the app "${r.body?.name ?? c.app_id}". Now add the webhook and sign-in address shown under Meta setup.`);
+    }),
+  },
   {
     provider: 'razorpay_billing', scope: 'platform', category: 'payments', label: 'Razorpay (subscription billing)',
     description: 'The account HXG Connect uses to charge clients for their plan.',

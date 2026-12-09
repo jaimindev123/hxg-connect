@@ -5,7 +5,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { Db } from '../db/db.service';
-import { bearer, PlatformClaims, PlatformRole, TenantClaims, verifyPlatform, verifyTenant } from './tokens';
+import { bearer, PlatformClaims, PlatformRole, signTenant, TenantClaims, verifyPlatform, verifyTenant } from './tokens';
 import { buildScope, Scope } from './scope';
 
 // ---------- request shape -------------------------------------------
@@ -131,7 +131,7 @@ export class TenantGuard implements CanActivate {
     let reports: string[] | null = null;
     if (!claims.imp && claims.role !== 'channel_partner') {
       const u = (await this.db.withTenant(claims.tid, tx => tx.query(
-        `SELECT u.status, r.key AS role,
+        `SELECT u.status, r.key AS role, u.session_version AS sv,
                 CASE WHEN r.key = 'team_leader' THEN ARRAY(
                   WITH RECURSIVE t AS (SELECT id FROM users WHERE manager_id = $1
                                        UNION SELECT x.id FROM users x JOIN t ON x.manager_id = t.id)
@@ -139,6 +139,15 @@ export class TenantGuard implements CanActivate {
          FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = $1`, [claims.sub]))).rows[0];
       if (!u || u.status !== 'active') {
         throw new UnauthorizedException({ code: 'account_inactive', message: 'Your account is no longer active. Ask your admin.' });
+      }
+      // Password changed, or "sign out everywhere": older sign-ins end here.
+      if ((claims.sv ?? 0) !== u.sv) {
+        throw new UnauthorizedException({ code: 'session_revoked', message: 'You were signed out. Please sign in again.' });
+      }
+      // A remembered sign-in renews itself once a day while it's being used.
+      if (claims.rm && claims.iat && Date.now() / 1000 - claims.iat > 24 * 3600) {
+        const { sub, tid, name } = claims;
+        ctx.switchToHttp().getResponse().setHeader('x-renewed-token', signTenant({ sub, tid, role: u.role, name, rm: 1, sv: u.sv }));
       }
       claims = { ...claims, role: u.role };
       reports = u.reports;

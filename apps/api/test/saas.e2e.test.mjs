@@ -58,6 +58,22 @@ function startMock() {
         req.headers.authorization === RZP_GOOD ? send(200, { id: 'plink_T3st', short_url: 'https://rzp.io/i/T3st' }) : send(401, { error: { description: 'bad keys' } }); });
     }
     if (req.url.startsWith('/v1/payments')) return req.headers.authorization === RZP_GOOD ? send(200, { items: [] }) : send(401, { error: {} });
+    // ---- the shared Meta app (one-click Facebook connection) ----
+    const auth = req.headers.authorization;
+    if (req.url === '/v20.0/111222333444?fields=name') return auth === 'Bearer 111222333444|meta-app-secret' ? send(200, { id: '111222333444', name: 'HXG Connect' }) : send(400, { error: { code: 190 } });
+    if (req.url.startsWith('/v20.0/oauth/access_token')) {
+      const q = new URL(req.url, 'http://x').searchParams;
+      if (q.get('client_secret') !== 'meta-app-secret') return send(400, { error: { message: 'bad secret' } });
+      if (q.get('grant_type') === 'fb_exchange_token') return send(200, { access_token: 'USER-LONG' });
+      return q.get('code') === 'good-code' ? send(200, { access_token: 'USER-SHORT' }) : send(400, { error: { message: 'code expired' } });
+    }
+    if (req.url.startsWith('/v20.0/me/accounts')) return auth === 'Bearer USER-LONG' ? send(200, { data: [
+      { id: '555000111', name: 'Sunrise Homes', access_token: 'PAGE-A', tasks: ['MANAGE'] },
+      { id: '555000222', name: 'Sunrise Rentals', access_token: 'PAGE-B', tasks: ['MANAGE'] }] }) : send(400, { error: { code: 190 } });
+    if (/^\/v20\.0\/5550001(11|22)\/subscribed_apps$/.test(req.url)) return auth?.startsWith('Bearer PAGE-') ? send(200, { success: true }) : send(400, { error: { code: 190 } });
+    if (/^\/v20\.0\/81\d+\?fields=field_data/.test(req.url)) return auth === 'Bearer PAGE-A' ? send(200, { id: '81', platform: 'ig', campaign_name: 'Diwali 3BHK', field_data: [
+      { name: 'full_name', values: ['Meera Iyer'] }, { name: 'phone_number', values: ['+919845099887'] },
+      { name: 'city', values: ['Pune'] }, { name: 'when_do_you_plan_to_buy?', values: ['Within 3 months'] }] }) : send(400, { error: { code: 190 } });
     const good = req.headers.authorization === 'Bearer EAAG-good';
     if (req.url.startsWith('/v20.0/') && req.url.endsWith('?fields=name')) return good ? send(200, { id: '1234567', name: 'Client A Realty' }) : send(400, { error: { code: 190 } });
     if (/^\/v20\.0\/9\d+$/.test(req.url)) return good ? send(200, { id: req.url.slice(7), field_data: [
@@ -1115,7 +1131,11 @@ test('PASSWORDS: forgot never reveals accounts; reset links are single-use; chan
   const login = await call('POST', '/auth/login', { tenant: S.A.sub, body: { email: `arjun@${S.A.sub}.com`, password: 'arjun-new-pass-2026' } });
   assert.equal(login.status, 200);
   assert.equal((await call('PATCH', '/me/password', { token: login.body.token, tenant: S.A.sub, body: { current: 'wrong-one', password: 'arjun-third-pass-1' } })).body.code, 'wrong_password');
-  assert.equal((await call('PATCH', '/me/password', { token: login.body.token, tenant: S.A.sub, body: { current: 'arjun-new-pass-2026', password: 'arjun-password-1' } })).status, 200, 'restored for later tests');
+  const changed = await call('PATCH', '/me/password', { token: login.body.token, tenant: S.A.sub, body: { current: 'arjun-new-pass-2026', password: 'arjun-password-1' } });
+  assert.equal(changed.status, 200, 'restored for later tests');
+  assert.equal((await call('GET', '/me', { token: login.body.token, tenant: S.A.sub })).body.code, 'session_revoked', 'a password change signs out every other device');
+  assert.equal((await call('GET', '/me', { token: changed.body.token, tenant: S.A.sub })).status, 200, 'but this device carries on with its new token');
+  S.A.execToken = changed.body.token;
   assert.equal((await call('PATCH', '/platform/me/password', { token: S.supportToken, body: { current: 'nope', password: 'whatever-long-1' } })).status, 400);
 });
 
@@ -1616,4 +1636,181 @@ test('EXPORT: managers download their leads as a spreadsheet; executives cannot;
   assert.equal((await fetch(`${base}/leads/export`, { headers: { authorization: `Bearer ${S.A.execToken}`, 'x-tenant': S.A.sub } })).status, 403);
   const b = await (await fetch(`${base}/leads/export`, { headers: { authorization: `Bearer ${S.B.token}`, 'x-tenant': S.B.sub } })).text();
   assert.ok(!b.includes('7055500199'), 'B\'s export has none of A\'s leads');
+});
+
+// ------------------------------------------------------------------
+const jwtBody = t => JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString());
+
+test('SIGN-IN: phones and "keep me signed in" last 30 days and renew themselves; plain sign-ins last 12 hours', async () => {
+  const creds = { email: `arjun@${S.A.sub}.com`, password: 'arjun-password-1' };
+  const plain = await call('POST', '/auth/login', { tenant: S.A.sub, body: creds });
+  const kept = await call('POST', '/auth/login', { tenant: S.A.sub, body: { ...creds, remember: true } });
+  const life = t => { const b = jwtBody(t); return (b.exp - b.iat) / 3600; };
+  assert.deepEqual([life(plain.body.token), life(kept.body.token)], [12, 720]);
+
+  // A remembered sign-in from two days ago gets a fresh 30 days on its next request.
+  const { config } = require('../dist/config.js');
+  const jwt = require('jsonwebtoken');
+  const b = jwtBody(kept.body.token);
+  const old = jwt.sign({ sub: b.sub, tid: b.tid, role: b.role, name: b.name, rm: 1, sv: b.sv, realm: 'tenant', iat: Math.floor(Date.now() / 1000) - 2 * 86400 },
+    config.tenantJwtSecret, { audience: 'tenant', issuer: 'hxg-connect', expiresIn: 30 * 86400 });
+  const r = await fetch(`${base}/me`, { headers: { authorization: `Bearer ${old}`, 'x-tenant': S.A.sub } });
+  assert.equal(r.status, 200);
+  const renewed = r.headers.get('x-renewed-token');
+  assert.ok(renewed && jwtBody(renewed).exp - Date.now() / 1000 > 29 * 86400, 'renewed for another 30 days');
+  const fresh = await fetch(`${base}/me`, { headers: { authorization: `Bearer ${kept.body.token}`, 'x-tenant': S.A.sub } });
+  assert.equal(fresh.headers.get('x-renewed-token'), null, 'a token from today is not renewed on every request');
+  const short = jwt.sign({ sub: b.sub, tid: b.tid, role: b.role, name: b.name, sv: b.sv, realm: 'tenant', iat: Math.floor(Date.now() / 1000) - 2 * 3600 },
+    config.tenantJwtSecret, { audience: 'tenant', issuer: 'hxg-connect', expiresIn: 12 * 3600 });
+  assert.equal((await fetch(`${base}/me`, { headers: { authorization: `Bearer ${short}`, 'x-tenant': S.A.sub } })).headers.get('x-renewed-token'), null,
+    'a plain sign-in is never stretched');
+});
+
+test('ATTENDANCE: shifts, late marks, half days, holidays, weekly offs, leave quotas, unmarked days and pay', async () => {
+  const own = { token: S.A.token, tenant: S.A.sub }, ex = { token: S.A.execToken, tenant: S.A.sub };
+  const st = await call('GET', '/attendance/settings', own);
+  assert.equal(st.status, 200);
+  assert.deepEqual(st.body.shifts.map(x => [x.name, x.start_time, x.work_days.join('')]), [['General', '09:30', '123456']], 'every company starts Mon-Sat 9:30-6:30');
+  const casual = st.body.leave_types.find(t => t.name === 'Casual leave');
+  assert.deepEqual([casual.quota_days, casual.quota_period], [1, 'month']);
+
+  const bad = await call('POST', '/attendance/shifts', { ...own, body: { name: 'Nights', work_days: [1], start_time: '22:00', end_time: '06:00' } });
+  assert.equal(bad.status, 400, 'the day must end after it starts');
+  const shift = await call('POST', '/attendance/shifts', { ...own, body: { name: 'Office Mon-Fri', work_days: [1, 2, 3, 4, 5], start_time: '09:30', end_time: '18:30',
+    grace_min: 15, half_day_after_min: 120, min_hours_full: 8, min_hours_half: 4 } });
+  assert.equal(shift.status, 201, JSON.stringify(shift.body));
+  assert.equal((await call('PATCH', `/attendance/people/${S.A.execId}`, { ...ex, body: { shift_id: shift.body.id } })).status, 403, 'people cannot change their own shift');
+  assert.equal((await call('PATCH', `/attendance/people/${S.A.execId}`, { ...own, body: { shift_id: shift.body.id, joined_on: '2026-11-01', monthly_salary: 30000 } })).status, 200);
+  assert.equal((await call('POST', '/attendance/holidays', { ...own, body: { holidays: [{ day: '2026-11-05', name: 'Test Festival' }] } })).body.added, 1);
+
+  // Nov 2026: Mon 2 on time, Tue 3 late, Wed 4 arrives at noon, Thu 5 holiday, Fri 6 leave, Sat 7 off, Sun 8 worked.
+  const ist = (d, t) => new Date(`${d}T${t}:00+05:30`).toISOString();
+  const ci = async (type, d, t) => assert.equal((await checkIn(S.A.execToken, S.A.sub, { type, lat: 28.6, lng: 77.3, accuracy_m: 10, captured_at: ist(d, t) })).status, 201);
+  await ci('day_start', '2026-11-02', '09:20'); await ci('day_end', '2026-11-02', '18:45');
+  await ci('day_start', '2026-11-03', '09:50'); await ci('day_end', '2026-11-03', '18:40');
+  await ci('day_start', '2026-11-04', '12:00'); await ci('day_end', '2026-11-04', '18:30');
+  await ci('day_start', '2026-11-08', '11:00');
+
+  const ask = await call('POST', '/attendance/leaves', { ...ex, body: { leave_type_id: casual.id, from_date: '2026-11-06', to_date: '2026-11-06', reason: 'Family function' } });
+  assert.deepEqual([ask.status, ask.body.status, ask.body.days], [201, 'pending', 1]);
+  assert.equal((await call('POST', '/attendance/leaves', { ...ex, body: { leave_type_id: casual.id, from_date: '2026-11-06', to_date: '2026-11-07' } })).body.code, 'leave_overlaps');
+  assert.equal((await call('POST', '/attendance/leaves', { ...ex, body: { leave_type_id: casual.id, from_date: '2026-11-07', to_date: '2026-11-08' } })).body.code, 'no_working_days', 'a weekend needs no leave');
+  assert.equal((await call('POST', `/attendance/leaves/${ask.body.id}/decide`, { ...ex, body: { decision: 'approved' } })).status, 403, 'an executive cannot approve leave');
+  assert.equal((await call('POST', `/attendance/leaves/${ask.body.id}/decide`, { ...own, body: { decision: 'approved' } })).status, 200);
+  // The manager records a second casual leave: over the one-a-month allowance, so unpaid.
+  const rec = await call('POST', '/attendance/leaves', { ...own, body: { user_id: S.A.execId, leave_type_id: casual.id, from_date: '2026-11-10', to_date: '2026-11-10' } });
+  assert.equal(rec.body.status, 'approved', 'recorded by a manager: already approved');
+
+  const sum = await call('GET', '/attendance/summary?from=2026-11-02&to=2026-11-10', own);
+  const a = sum.body.people.find(p => p.id === S.A.execId);
+  assert.deepEqual({ present: a.present, half: a.half_days, late: a.late, very_late: a.very_late, hol: a.holidays, off: a.weekly_offs, worked_off: a.worked_off,
+    absent: a.absent, paid: a.leave_paid, unpaid: a.leave_unpaid, shift: a.shift },
+    { present: 2, half: 1, late: 2, very_late: 1, hol: 1, off: 1, worked_off: 1, absent: 1, paid: 1, unpaid: 1, shift: 'Office Mon-Fri' });
+
+  const days = await call('GET', `/attendance/people/${S.A.execId}/days?from=2026-11-02&to=2026-11-10`, own);
+  const day = d => days.body.days.find(x => x.date === d);
+  assert.deepEqual([day('2026-11-03').status, day('2026-11-03').late_min, day('2026-11-03').first_in], ['present', 20, '09:50']);
+  assert.deepEqual([day('2026-11-04').status, day('2026-11-04').flags], ['half_day', ['very_late', 'short_hours']]);
+  assert.deepEqual([day('2026-11-05').status, day('2026-11-05').holiday], ['holiday', 'Test Festival']);
+  assert.deepEqual([day('2026-11-10').status, day('2026-11-10').leave.paid, day('2026-11-10').flags], ['leave', false, ['over_quota']]);
+  assert.equal(day('2026-11-02').entries.length, 2, 'each day carries its check-ins and notes');
+
+  // November's pay: 15 unexplained weekdays + 1 unpaid leave + half of the half day = 16.5 days at 30,000 / 30.
+  const pay = await call('GET', '/attendance/payroll?month=2026-11', own);
+  const p = pay.body.people.find(x => x.id === S.A.execId);
+  assert.deepEqual([pay.body.complete, p.days_lost, p.per_day, p.deduction, p.net], [true, 16.5, 1000, 16500, 13500]);
+  // If the company counts unexplained days as paid days off instead, only the leave and the half day cost pay.
+  const rules = { ...st.body.rules, unmarked_day: 'paid_off' };
+  assert.equal((await call('PUT', '/attendance/settings', { ...own, body: rules })).status, 200);
+  assert.equal((await call('GET', '/attendance/payroll?month=2026-11', own)).body.people.find(x => x.id === S.A.execId).deduction, 1500);
+  await call('PUT', '/attendance/settings', { ...own, body: st.body.rules });
+
+  // Executives see only themselves, never pay, never a colleague's days.
+  const mine = await call('GET', '/attendance/summary?from=2026-11-02&to=2026-11-10', ex);
+  assert.deepEqual(mine.body.people.map(x => x.id), [S.A.execId]);
+  assert.equal((await call('GET', '/attendance/payroll?month=2026-11', ex)).status, 403);
+  const ownerId = (await call('GET', '/me', own)).body.user.id;
+  assert.equal((await call('GET', `/attendance/people/${ownerId}/days?from=2026-11-02&to=2026-11-10`, ex)).status, 404);
+  assert.ok(!JSON.stringify((await call('GET', '/attendance/settings', ex)).body).includes('30000'), 'salaries are not in the settings view');
+  // And another company sees none of it.
+  assert.ok(!(await call('GET', '/attendance/summary?from=2026-11-02&to=2026-11-10', { token: S.B.token, tenant: S.B.sub })).body.people?.some(x => x.id === S.A.execId));
+  const me = await call('GET', '/attendance/me', ex);
+  assert.equal(me.body.shift.name, 'Office Mon-Fri');
+});
+
+test('CHECK-IN TYPES: a company adds its own ("Commute to office"), with notes', async () => {
+  const own = { token: S.A.token, tenant: S.A.sub };
+  const k = await call('POST', '/attendance/kinds', { ...own, body: { name: 'Commute to office', note_hint: 'From where?', note_required: true } });
+  assert.equal(k.status, 201);
+  assert.equal((await call('POST', '/attendance/kinds', { token: S.A.execToken, tenant: S.A.sub, body: { name: 'Nap' } })).status, 403);
+  const kinds = (await call('GET', '/attendance/me', { token: S.A.execToken, tenant: S.A.sub })).body.kinds;
+  assert.deepEqual(kinds.map(x => [x.name, x.note_hint, x.note_required]), [['Commute to office', 'From where?', true]]);
+  const now = new Date().toISOString();
+  const none = await checkIn(S.A.execToken, S.A.sub, { type: 'custom', lat: 28.6, lng: 77.3, accuracy_m: 10, captured_at: now });
+  assert.equal(none.body.code, 'kind_required');
+  const ok = await checkIn(S.A.execToken, S.A.sub, { type: 'custom', kind_id: k.body.id, note: 'From home to Sector 62 office', lat: 28.6, lng: 77.3, accuracy_m: 10, captured_at: now });
+  assert.equal(ok.status, 201);
+  const feed = (await call('GET', '/field/check-ins', own)).body.find(c => c.id === ok.body.id);
+  assert.deepEqual([feed.kind_name, feed.note], ['Commute to office', 'From home to Sector 62 office']);
+  const site = await checkIn(S.A.execToken, S.A.sub, { type: 'site_visit_in', note: 'Mr Rao, 3BHK at Tower B', lat: 28.6, lng: 77.3, accuracy_m: 10, captured_at: new Date(Date.now() + 1000).toISOString() });
+  const live = (await call('GET', '/field/team/live', own)).body.find(u => u.id === S.A.execId);
+  assert.deepEqual([live.checkin_id, live.note], [site.body.id, 'Mr Rao, 3BHK at Tower B'], 'the manager\'s live board shows the latest note');
+});
+
+test('FACEBOOK: a client connects Pages with one button; leads from every client arrive at one address and go to the right company', async () => {
+  const own = { token: S.A.token, tenant: S.A.sub };
+  await call('DELETE', '/platform/integrations/meta_app', { token: S.superToken });
+  await asDb(OWNER_URL, c => c.query('DELETE FROM meta_pages'));          // Pages are unique across workspaces; clear earlier runs
+  assert.deepEqual((await call('GET', '/meta/status', own)).body, { available: false, pages: [], choosing: false });
+  assert.equal((await call('POST', '/meta/start', own)).body.code, 'meta_not_ready', 'until the console sets up the app, the button explains itself');
+
+  const saved = await call('PUT', '/platform/integrations/meta_app', { token: S.superToken, body: { config: { app_id: '111222333444' }, secrets: { app_secret: 'meta-app-secret' } } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal((await call('POST', '/platform/integrations/meta_app/test', { token: S.superToken })).body.result.ok, true);
+  const setup = (await call('GET', '/platform/integrations/meta-setup', { token: S.superToken })).body;
+  assert.match(setup.webhook_url, /\/api\/webhooks\/meta$/);
+
+  const st = await call('POST', '/meta/start', own);
+  const dialog = new URL(st.body.url);
+  assert.equal(dialog.searchParams.get('client_id'), '111222333444');
+  assert.match(dialog.searchParams.get('scope'), /leads_retrieval/);
+  assert.equal((await call('POST', '/meta/start', { token: S.A.execToken, tenant: S.A.sub })).status, 403, 'only the owner or an admin connects Facebook');
+
+  const state = dialog.searchParams.get('state');
+  const cb = await fetch(`${base}/meta/callback?code=good-code&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
+  assert.equal(cb.status, 302);
+  assert.match(cb.headers.get('location'), /\/settings\?meta=choose#facebook$/);
+  assert.equal((await fetch(`${base}/meta/callback?code=good-code&state=forged`, { redirect: 'manual' })).status, 400, 'a forged state goes nowhere');
+  const denied = await fetch(`${base}/meta/callback?error=access_denied&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
+  assert.match(denied.headers.get('location'), /meta=cancelled/);
+
+  const pages = await call('GET', '/meta/pages', own);
+  assert.deepEqual(pages.body.map(p => [p.name, p.connected, p.taken]), [['Sunrise Homes', false, false], ['Sunrise Rentals', false, false]]);
+  assert.ok(!JSON.stringify(pages.body).includes('PAGE-A'), 'Page tokens never leave the server');
+  const con = await call('POST', '/meta/pages', { ...own, body: { page_ids: ['555000111'] } });
+  assert.deepEqual(con.body.results, [{ id: '555000111', name: 'Sunrise Homes', ok: true }]);
+
+  // Company B signs in with a Facebook account that also manages that Page: it's taken.
+  const stB = await call('POST', '/meta/start', { token: S.B.token, tenant: S.B.sub });
+  if (stB.status === 200) {
+    await fetch(`${base}/meta/callback?code=good-code&state=${encodeURIComponent(new URL(stB.body.url).searchParams.get('state'))}`, { redirect: 'manual' });
+    const pb = await call('GET', '/meta/pages', { token: S.B.token, tenant: S.B.sub });
+    assert.deepEqual(pb.body.find(p => p.id === '555000111').taken, true);
+    assert.equal((await call('POST', '/meta/pages', { token: S.B.token, tenant: S.B.sub, body: { page_ids: ['555000111'] } })).body.results[0].ok, false);
+  }
+
+  // Meta posts a lead to the one shared address.
+  const body = JSON.stringify({ object: 'page', entry: [{ id: '555000111', time: 1, changes: [{ field: 'leadgen', value: { page_id: '555000111', leadgen_id: '8123456', form_id: '77' } }] }] });
+  const sign = s => 'sha256=' + createHmac('sha256', s).update(body).digest('hex');
+  assert.equal((await fetch(`${base}/webhooks/meta`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sign('wrong') }, body })).status, 403);
+  assert.equal((await fetch(`${base}/webhooks/meta`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sign('meta-app-secret') }, body })).status, 200);
+  let lead;
+  for (let i = 0; i < 30 && !lead; i++) { lead = await leadOf('Meera Iyer'); if (!lead) await new Promise(r => setTimeout(r, 100)); }
+  assert.ok(lead, 'the lead lands in company A');
+  assert.deepEqual([lead.source, lead.custom_fields.fb_campaign, lead.custom_fields['when_do_you_plan_to_buy?']], ['instagram', 'Diwali 3BHK', 'Within 3 months']);
+  const hs = await fetch(`${base}/webhooks/meta?hub.mode=subscribe&hub.verify_token=${setup.verify_token}&hub.challenge=abc123`);
+  assert.equal(await hs.text(), 'abc123', 'Meta\'s one-time handshake');
+  assert.ok((await call('GET', '/meta/status', own)).body.pages[0].last_lead_at);
+  assert.equal((await call('DELETE', '/meta/pages/555000111', own)).status, 204);
+  await call('DELETE', '/platform/integrations/meta_app', { token: S.superToken });
 });
