@@ -95,6 +95,7 @@ before(async () => {
   process.env.TWILIO_API_BASE = m;
   process.env.INBOUND_EMAIL_DOMAIN = 'leads.hxgconnect.test';
   process.env.INBOUND_EMAIL_SECRET = 'inbound-secret-1';
+  process.env.RATE_LIMIT_PER_MIN ??= '5000';   // the whole suite runs from one address; sign-in limits are tested separately
   mockBase = m;
   ({ createApp } = require('../dist/main.js'));
   app = await createApp();
@@ -1813,4 +1814,74 @@ test('FACEBOOK: a client connects Pages with one button; leads from every client
   assert.ok((await call('GET', '/meta/status', own)).body.pages[0].last_lead_at);
   assert.equal((await call('DELETE', '/meta/pages/555000111', own)).status, 204);
   await call('DELETE', '/platform/integrations/meta_app', { token: S.superToken });
+});
+
+// ------------------------------------------------------------------
+async function bill(token, tenant, id, buf, type, name) {
+  const fd = new FormData();
+  fd.append('bill', new Blob([buf], { type }), name);
+  const r = await fetch(`${base}/expenses/${id}/bills`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-tenant': tenant }, body: fd });
+  return { status: r.status, body: await r.json().catch(() => null) };
+}
+
+test('EXPENSES: claim with bills, manager approves part or declines with a reason, finance marks paid in bulk, totals by category', async () => {
+  const own = { token: S.A.token, tenant: S.A.sub }, ex = { token: S.A.execToken, tenant: S.A.sub };
+  const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const claim = (body) => call('POST', '/expenses', { ...ex, body });
+
+  assert.equal((await claim({ spent_on: today, category: 'fuel', amount: 0, description: 'x' })).status, 400, 'an amount and a description are needed');
+  assert.equal((await claim({ spent_on: '2099-01-01', category: 'fuel', amount: 100, description: 'Fuel' })).status, 400, 'not a future date');
+  const raoLead = await call('POST', '/leads', { ...ex, body: { name: 'Rao family', phone: '+919811100222', source: 'walk_in', owner_id: S.A.execId } });
+  const leadId = raoLead.body.id ?? raoLead.body.duplicate_of;
+  assert.equal((await claim({ spent_on: today, category: 'travel', amount: 10, description: 'Not my lead', lead_id: S.A.leadId })).body.message, 'Lead not found', 'only a client you can see');
+  const cab = await claim({ spent_on: today, category: 'travel', amount: 640, description: 'Cab to Noida site with the Rao family', lead_id: leadId, distance_km: 22 });
+  const lunch = await claim({ spent_on: today, category: 'client_meeting', amount: 1800, description: 'Lunch with Mr Rao after the visit' });
+  const fuel = await claim({ spent_on: today, category: 'fuel', amount: 900, description: 'Petrol, 3 site visits' });
+  assert.deepEqual([cab.status, cab.body.status], [201, 'pending'], JSON.stringify(cab.body));
+
+  // Bills: photos or PDFs, checked by their content.
+  assert.equal((await bill(S.A.execToken, S.A.sub, cab.body.id, PNG, 'image/png', 'receipt.png')).status, 201);
+  const pdf = await bill(S.A.execToken, S.A.sub, lunch.body.id, Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF'), 'application/pdf', 'bill.pdf');
+  assert.equal(pdf.status, 201);
+  assert.equal((await bill(S.A.execToken, S.A.sub, fuel.body.id, Buffer.from('<html><script>alert(1)</script></html>'), 'image/png', 'fake.png')).body.code, 'bill_type');
+  assert.equal((await bill(S.A.token, S.A.sub, fuel.body.id, PNG, 'image/png', 'x.png')).status, 404, 'only the claimant adds bills');
+  const served = await fetch(`${base}${pdf.body.url.replace(/^\/api/, '')}`);
+  assert.equal(served.headers.get('content-type'), 'application/pdf');
+  assert.match(served.headers.get('content-security-policy'), /sandbox/, 'a PDF bill can\'t run anything');
+
+  // The claimant can change it until it's decided.
+  assert.equal((await call('PATCH', `/expenses/${fuel.body.id}`, { ...ex, body: { spent_on: today, category: 'fuel', amount: 950, description: 'Petrol, 3 site visits, 60 km', distance_km: 60 } })).status, 200);
+
+  // Manager's view: everyone's claims, with bills.
+  const all = await call('GET', '/expenses?status=pending', own);
+  const c = all.body.find(e => e.id === cab.body.id);
+  assert.deepEqual([c.lead_name, c.bills.length, c.distance_km], ['Rao family', 1, 22], 'shows which client it was for, with the bill');
+  assert.equal((await call('POST', `/expenses/${cab.body.id}/decide`, { ...ex, body: { decision: 'approved' } })).status, 403, 'nobody approves their own');
+  assert.equal((await call('POST', `/expenses/${lunch.body.id}/decide`, { ...own, body: { decision: 'approved', amount: 1200 } })).body.code, 'note_required', 'approving less needs a reason');
+  assert.equal((await call('POST', `/expenses/${lunch.body.id}/decide`, { ...own, body: { decision: 'approved', amount: 2000, note: 'x' } })).body.code, 'over_claim');
+  assert.equal((await call('POST', `/expenses/${lunch.body.id}/decide`, { ...own, body: { decision: 'approved', amount: 1200, note: 'Lunch limit is 1,200 per meeting' } })).status, 200);
+  assert.equal((await call('POST', `/expenses/${cab.body.id}/decide`, { ...own, body: { decision: 'approved' } })).body.approved_amount, 640);
+  assert.equal((await call('POST', `/expenses/${fuel.body.id}/decide`, { ...own, body: { decision: 'rejected' } })).body.code, 'note_required', 'declining needs a reason');
+  assert.equal((await call('POST', `/expenses/${fuel.body.id}/decide`, { ...own, body: { decision: 'rejected', note: 'Fuel is covered by the travel allowance' } })).status, 200);
+  assert.equal((await call('PATCH', `/expenses/${fuel.body.id}`, { ...ex, body: { spent_on: today, category: 'fuel', amount: 1, description: 'sneaky' } })).body.code, 'expense_decided');
+
+  // Totals by category, then pay the approved ones in one go.
+  const sum = await call('GET', `/expenses/summary?from=${today}&to=${today}&by=category`, own);
+  const byCat = Object.fromEntries(sum.body.rows.map(r => [r.key, r]));
+  assert.deepEqual([byCat.travel.to_pay, byCat.client_meeting.to_pay, byCat.client_meeting.cut, byCat.fuel.declined, byCat.travel.km], [640, 1200, 600, 950, 22]);
+  assert.equal(sum.body.totals.to_pay, 1840);
+  assert.equal((await call('POST', '/expenses/pay', { ...ex, body: { ids: [cab.body.id], paid_on: today, via: 'upi' } })).status, 403, 'an executive can\'t mark anything paid');
+  const paid = await call('POST', '/expenses/pay', { ...own, body: { ids: [cab.body.id, lunch.body.id, fuel.body.id], paid_on: today, via: 'bank', reference: 'NEFT DEC-01' } });
+  assert.deepEqual(paid.body, { paid: 2, skipped: 1, total: 1840 }, 'only approved claims are paid');
+  const mine = await call('GET', '/expenses?mine=1', ex);
+  assert.deepEqual(mine.body.filter(e => [cab.body.id, lunch.body.id].includes(e.id)).map(e => [e.status, e.paid_via, e.paid_ref]), [['paid', 'bank', 'NEFT DEC-01'], ['paid', 'bank', 'NEFT DEC-01']]);
+  assert.equal((await call('POST', `/expenses/${cab.body.id}/unpay`, own)).body.status, 'approved', 'a payment marked by mistake can be undone');
+  const byPerson = await call('GET', `/expenses/summary?from=${today}&to=${today}&by=person`, own);
+  assert.deepEqual(byPerson.body.rows.find(r => r.key === S.A.execId) && [byPerson.body.rows.find(r => r.key === S.A.execId).paid, byPerson.body.rows.find(r => r.key === S.A.execId).to_pay], [1200, 640]);
+
+  // An executive sees only their own; another company sees nothing.
+  const exAll = await call('GET', '/expenses', ex);
+  assert.ok(exAll.body.every(e => e.user_id === S.A.execId));
+  assert.ok(!(await call('GET', '/expenses', { token: S.B.token, tenant: S.B.sub })).body.some(e => e.id === cab.body.id));
+  assert.equal((await call('POST', `/expenses/${cab.body.id}/decide`, { token: S.B.token, tenant: S.B.sub, body: { decision: 'rejected', note: 'x' } })).status, 404);
 });

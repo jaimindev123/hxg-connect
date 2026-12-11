@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, Modal, Pressable, RefreshControl, Text, View } from 'react-native';
+import { Alert, FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { api } from '../api';
-import { Btn, C, Header, Input, s } from '../../App';
+import { Btn, C, Header, Input, s, Sheet } from '../../App';
 import { humanize, useDialer, whatsapp, when } from '../dial';
 
 const NEXT = [['call', 'Call'], ['whatsapp', 'WhatsApp'], ['meeting', 'Meeting'], ['site_visit', 'Site visit']] as const;
@@ -25,7 +25,7 @@ export default function MyDay({ onOpenLead }: { onOpenLead: (id: string) => void
       <Header title="My day" sub={items ? `${overdue} overdue, ${items.length - overdue} still to do` : ' '} />
       {error ? <Text style={[s.error, { marginHorizontal: 16 }]}>{error}</Text> : null}
       <FlatList data={items ?? []} keyExtractor={i => i.id} refreshControl={<RefreshControl refreshing={busy} onRefresh={load} />}
-        ListEmptyComponent={items ? <Text style={{ textAlign: 'center', color: C.ink2, marginTop: 40 }}>You're clear for today.</Text> : null}
+        ListEmptyComponent={items ? <Text style={{ textAlign: 'center', color: C.ink2, marginTop: 40 }}>You’re clear for today.</Text> : undefined}
         renderItem={({ item: f }) => (
           <View style={[s.card, f.overdue && s.urgent]}>
             <Pressable onPress={() => onOpenLead(f.lead_id)}>
@@ -57,11 +57,9 @@ function Complete({ item, onClose, onDone }: { item: any; onClose: () => void; o
     catch (e: any) { Alert.alert('Not saved', e.message); } finally { setBusy(false); }
   }
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,.5)' }}>
-        <View style={{ backgroundColor: C.surface, borderTopLeftRadius: 12, borderTopRightRadius: 12, padding: 18 }}>
-          <Text style={{ fontSize: 17, fontWeight: '700', marginBottom: 10 }}>{humanize(item.type)} with {item.lead_name}</Text>
-          <Input label="What happened?" value={outcome} onChangeText={setOutcome} multiline placeholder="Wants a corner unit, visiting Saturday" />
+    <Sheet title={`${humanize(item.type)} with ${item.lead_name}`} onClose={onClose}>
+          <Input label="What happened?" value={outcome} onChangeText={setOutcome} multiline placeholder="Wants a corner unit, visiting Saturday"
+            returnKeyType="done" submitBehavior="blurAndSubmit" />
           <Text style={s.label}>Next step</Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 6 }}>{NEXT.map(([k, l]) => (
             <Pressable key={k} style={[s.chip, type === k && s.chipOn]} onPress={() => setType(k)}><Text style={{ color: type === k ? '#fff' : C.ink }}>{l}</Text></Pressable>))}</View>
@@ -71,8 +69,6 @@ function Complete({ item, onClose, onDone }: { item: any; onClose: () => void; o
             <View style={{ flex: 1 }}><Btn title="Cancel" onPress={onClose} /></View>
             <View style={{ flex: 1 }}><Btn title={busy ? 'Saving…' : 'Complete'} kind="primary" disabled={busy || outcome.trim().length < 2} onPress={save} /></View>
           </View>
-        </View>
-      </View>
-    </Modal>
+    </Sheet>
   );
 }

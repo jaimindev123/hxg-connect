@@ -27,6 +27,7 @@ import { ReportsController } from './tenant/reports.controller';
 import { PortalIntake, PortalReviewController, PortalWebhooksController } from './tenant/portals';
 import { ConnectorSetupController, ConnectorWebhooksController } from './tenant/connectors';
 import { AttendanceController } from './tenant/attendance';
+import { ExpensesController } from './tenant/expenses';
 import { MetaController, MetaWebhookController } from './integrations/meta';
 import { BillingScheduler, BillingService, PlatformBillingController, PlatformBillingWebhookController, TenantBillingController } from './platform/billing';
 import { CommissionsController, PartnerAuthController, PartnerPortalController, StaffPartnersController } from './tenant/partners.controllers';
@@ -61,7 +62,7 @@ class HealthController {
     ProfileController, PasswordController, CallsController, CallWebhooksController, WhatsAppController, ReportsController,
     StaffPartnersController, CommissionsController, PartnerAuthController, PartnerPortalController,
     PlatformBillingController, TenantBillingController, PlatformBillingWebhookController,
-    PortalWebhooksController, PortalReviewController, ConnectorWebhooksController, ConnectorSetupController, AttendanceController, MetaController, MetaWebhookController,
+    PortalWebhooksController, PortalReviewController, ConnectorWebhooksController, ConnectorSetupController, AttendanceController, ExpensesController, MetaController, MetaWebhookController,
     // integrations, settings, public
     PlatformIntegrationsController, PlatformSettingsController, PublicConfigController, WebhooksController,
   ],

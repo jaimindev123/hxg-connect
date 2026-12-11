@@ -173,6 +173,14 @@ export class FilesController {
       const data = await this.storage.read(key);
       const ext = key.split('.').pop();
       res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (ext === 'pdf') {
+        // Bills can be PDFs: shown in the browser's viewer, never allowed to run anything.
+        res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+        res.setHeader('Content-Disposition', 'inline; filename="bill.pdf"');
+        res.type('application/pdf').send(data);
+        return;
+      }
       res.type(ext === 'jpg' ? 'image/jpeg' : `image/${ext}`).send(data);
     } catch {
       res.status(404).type('application/problem+json').json({ status: 404, title: 'not_found', message: 'File not found' });

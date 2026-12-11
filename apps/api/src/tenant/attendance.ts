@@ -24,7 +24,7 @@ const RULE_ROLES = ['owner', 'admin'] as const;
 const DECIDE_ROLES = new Set(['owner', 'admin', 'sales_manager', 'team_leader']);
 
 /** null = everyone; otherwise the people this person may see. */
-function people(req: Request): string[] | null {
+export function people(req: Request): string[] | null {
   const u = req.tenantUser!;
   if (SEE_ALL.has(u.role) || u.imp || PAY_ROLES.includes(u.role as any)) return null;
   return req.scope!.kind === 'team' ? req.scope!.actors : [u.sub];
