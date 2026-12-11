@@ -43,7 +43,7 @@ export class Storage {
   }
 
   private pathFor(key: string) {
-    if (!/^t\/[0-9a-f-]{36}\/[a-z_]+\/[0-9a-f-]{36}\.(jpg|png|webp)$/.test(key)) throw new Error('bad key');
+    if (!/^t\/[0-9a-f-]{36}\/[a-z_]+\/[0-9a-f-]{36}\.(jpg|png|webp|pdf)$/.test(key)) throw new Error('bad key');
     const p = normalize(join(this.root, key));
     if (!p.startsWith(normalize(this.root))) throw new Error('bad key');
     return p;

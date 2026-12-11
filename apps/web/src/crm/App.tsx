@@ -9,6 +9,7 @@ import MyDay from './MyDay';
 import Team from './Team';
 import Field_ from './Field';
 import Attendance from './Attendance';
+import Expenses from './Expenses';
 import AttendanceSettings from './AttendanceSettings';
 import { MetaConnect } from '../lib/MetaConnect';
 import { Integrations } from '../lib/Integrations';
@@ -74,6 +75,7 @@ function Shell() {
     { to: '/bookings', ico: '₹', label: 'Bookings' },
     { to: '/field', ico: '⌖', label: 'Field team', locked: !me.features.field_tracking },
     { to: '/attendance', ico: '▤', label: 'Attendance', locked: !me.features.field_tracking },
+    { to: '/expenses', ico: '₹', label: 'Expenses' },
     ...(['owner', 'admin', 'sales_manager', 'finance'].includes(me.user.role) ? [{ to: '/partners', ico: '⚑', label: 'Partners', locked: !me.features.cp_portal }] : []),
     ...(['owner', 'admin', 'sales_manager', 'team_leader'].includes(me.user.role) || me.support_session ? [{ to: '/team', ico: '◎', label: 'Team' }] : []),
     ...(['owner', 'admin', 'sales_manager', 'team_leader', 'marketing', 'finance'].includes(me.user.role) || me.support_session ? [{ to: '/reports', ico: '◔', label: 'Reports' }] : []),
@@ -135,6 +137,7 @@ function Shell() {
               <Route path="bookings/:id" element={<BookingDetail />} />
               <Route path="field" element={<Field_ />} />
               <Route path="attendance" element={<Attendance />} />
+              <Route path="expenses" element={<Expenses />} />
               <Route path="team" element={can('owner', 'admin', 'sales_manager', 'team_leader') ? <Team /> : NoAccess} />
               <Route path="reports" element={can('owner', 'admin', 'sales_manager', 'team_leader', 'marketing', 'finance') ? <Reports /> : NoAccess} />
               <Route path="partners" element={can('owner', 'admin', 'sales_manager', 'finance') ? <Partners /> : NoAccess} />

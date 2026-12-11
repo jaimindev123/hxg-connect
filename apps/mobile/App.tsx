@@ -1,12 +1,15 @@
 import { StatusBar } from 'expo-status-bar';
-import { ReactNode, useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, BackHandler, Image, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
+import * as Network from 'expo-network';
+import { ActivityIndicator, Alert, AppState, BackHandler, Image, InputAccessoryView, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { api, Session, session } from './src/api';
-import { flushQueue, pendingCount } from './src/queue';
+import { clearProblem, flushQueue, QueueStatus, queueStatus } from './src/queue';
 import MyDay from './src/screens/MyDay';
 import { LeadDetail, Leads } from './src/screens/Leads';
 import CheckIn from './src/screens/CheckIn';
+import Expenses from './src/screens/Expenses';
+import AddLead from './src/screens/AddLead';
 
 // Black and white, same as the web app: urgency is shown by weight and a black edge, not colour.
 export const C = { ink: '#111111', ink2: '#555555', ink3: '#8A8A8A', paper: '#F5F5F5', surface: '#FFFFFF', line: '#DDDDDD',
@@ -20,10 +23,55 @@ export function Btn({ title, onPress, kind = 'plain', disabled, small }: { title
     </Pressable>
   );
 }
-export function Input(props: React.ComponentProps<typeof TextInput> & { label: string }) {
-  return <View style={{ marginBottom: 12 }}><Text style={s.label}>{props.label}</Text>
-    <TextInput placeholderTextColor={C.ink3} {...props} style={[s.input, props.multiline && { height: 80, textAlignVertical: 'top' }, props.style]} /></View>;
+/** iPhone keyboards have no key that puts them away (and number pads have no
+ *  return key at all), so every text box gets a bar above the keyboard with
+ *  Done. Android has its own hide-keyboard key. A Modal is a separate window
+ *  on iOS, so a Sheet renders its own bar under its own id. */
+const KB_MAIN = 'hxg-kb-done', KB_SHEET = 'hxg-kb-done-sheet';
+const KbCtx = createContext(KB_MAIN);
+export const useKeyboardDone = () => { const id = useContext(KbCtx); return Platform.OS === 'ios' ? id : undefined; };
+function KeyboardDoneBar({ id }: { id: string }) {
+  if (Platform.OS !== 'ios') return null;
+  return (
+    <InputAccessoryView nativeID={id} backgroundColor="#F1F1F1">
+      <View style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: 1, borderColor: C.line }}>
+        <Pressable onPress={() => Keyboard.dismiss()} hitSlop={12} accessibilityRole="button" accessibilityLabel="Hide keyboard">
+          <Text style={{ fontSize: 16, fontWeight: '700', color: C.ink }}>Done</Text>
+        </Pressable>
+      </View>
+    </InputAccessoryView>
+  );
 }
+
+export function Input(props: React.ComponentProps<typeof TextInput> & { label: string }) {
+  const kb = useKeyboardDone();
+  return <View style={{ marginBottom: 12 }}><Text style={s.label}>{props.label}</Text>
+    <TextInput placeholderTextColor={C.ink3} inputAccessoryViewID={kb} keyboardAppearance="light" {...props}
+      style={[s.input, props.multiline && { height: 80, textAlignVertical: 'top' }, props.style]} /></View>;
+}
+/** A bottom sheet that stays above the keyboard. Tapping outside the text
+ *  closes the keyboard (not the sheet, so nothing typed is lost), and there
+ *  is always a visible way out: Close at the top, Back on Android. */
+export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
+      <KbCtx.Provider value={KB_SHEET}>
+      <KeyboardDoneBar id={KB_SHEET} />
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+        <Pressable style={{ flex: 1, backgroundColor: 'rgba(0,0,0,.5)' }} onPress={Keyboard.dismiss} accessible={false} />
+        <View style={{ backgroundColor: C.surface, borderTopLeftRadius: 12, borderTopRightRadius: 12, maxHeight: '88%' }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 14, paddingBottom: 6 }}>
+            <Text style={{ fontSize: 17, fontWeight: '700', flex: 1, color: C.ink }}>{title}</Text>
+            <Btn small title="Close" onPress={onClose} />
+          </View>
+          <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 28 }}>{children}</ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+      </KbCtx.Provider>
+    </Modal>
+  );
+}
+
 export const Header = ({ title, sub, right }: { title: string; sub?: string; right?: ReactNode }) => (
   <View style={s.header}><View style={{ flex: 1 }}><Text style={s.h1}>{title}</Text>{sub ? <Text style={s.sub}>{sub}</Text> : null}</View>{right}</View>
 );
@@ -42,7 +90,7 @@ function Login({ onDone }: { onDone: (s: Session) => void }) {
     setBusy(true);
     try {
       const ws = workspace.trim().toLowerCase();
-      const r = await api('POST', '/auth/login', { email: email.trim(), password }, { server: srv, workspace: ws });
+      const r = await api('POST', '/auth/login', { email: email.trim(), password, remember: true }, { server: srv, workspace: ws });   // phones stay signed in
       const sess = { server: srv, workspace: ws, token: r.token, name: r.user.name, role: r.user.role, userId: r.user.id };
       await session.save(sess);
       onDone(sess);
@@ -50,39 +98,54 @@ function Login({ onDone }: { onDone: (s: Session) => void }) {
   }
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.paper }}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'center', padding: 24 }}>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 24 }}>
         <Image source={require('./assets/hxg-logo.png')} style={{ width: 240, height: 90, marginBottom: 8 }} resizeMode="contain" accessibilityLabel="HXG Connect" />
         <Text style={[s.h1, { fontSize: 24 }]}>HXG Connect</Text>
-        <Text style={[s.sub, { marginBottom: 24 }]}>Sign in to your company's workspace.</Text>
+        <Text style={[s.sub, { marginBottom: 24 }]}>Sign in to your company’s workspace.</Text>
         {error ? <Text style={s.error}>{error}</Text> : null}
         <Input label="Server address" value={server} onChangeText={setServer} autoCapitalize="none" autoCorrect={false} keyboardType="url" />
         <Input label="Workspace" value={workspace} onChangeText={setWorkspace} autoCapitalize="none" autoCorrect={false} placeholder="sunrise" />
         <Input label="Work email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
-        <Input label="Password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="password" />
+        <Input label="Password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="password" returnKeyType="go" onSubmitEditing={submit} />
         <Btn title={busy ? 'Signing in…' : 'Sign in'} kind="primary" onPress={submit} disabled={busy || !workspace || !email || !password} />
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
-type Tab = 'day' | 'leads' | 'checkin';
+type Tab = 'day' | 'leads' | 'checkin' | 'expenses';
 
 function Main({ onSignOut }: { onSignOut: () => void }) {
   const [tab, setTab] = useState<Tab>('day');
   const [lead, setLead] = useState<string | null>(null);
-  const [pending, setPending] = useState(0);
-  const refreshQueue = useCallback(() => { flushQueue().catch(() => 0).then(() => pendingCount()).then(setPending); }, []);
+  const [adding, setAdding] = useState(false);
+  const [q, setQ] = useState<QueueStatus>({ pending: 0, offline: false, problem: null });
+  const [sending, setSending] = useState(false);
+  const pending = q.pending;
+  const refreshQueue = useCallback(async () => {
+    await flushQueue().catch(() => 0);
+    setQ(await queueStatus());
+  }, []);
 
   useEffect(() => {
     refreshQueue();
     const sub = AppState.addEventListener('change', st => { if (st === 'active') refreshQueue(); });
+    // Signal back: send straight away instead of waiting for the next minute.
+    const net = Network.addNetworkStateListener(n => { if (n.isConnected && n.isInternetReachable !== false) refreshQueue(); });
     const t = setInterval(refreshQueue, 60_000);
-    return () => { sub.remove(); clearInterval(t); };
+    return () => { sub.remove(); net.remove(); clearInterval(t); };
   }, [refreshQueue]);
   useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => { if (lead) { setLead(null); return true; } return false; });
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (adding) { setAdding(false); return true; }
+      if (lead) { setLead(null); return true; }
+      return false;
+    });
     return () => sub.remove();
-  }, [lead]);
+  }, [lead, adding]);
+  async function sendNow() { setSending(true); try { await refreshQueue(); } finally { setSending(false); } }
 
   // Unsent check-ins stay on the phone under this person and send the next
   // time they sign in here, never under whoever signs in next.
@@ -96,17 +159,33 @@ function Main({ onSignOut }: { onSignOut: () => void }) {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.paper }} edges={['top', 'bottom']}>
       <StatusBar style="dark" />
-      {pending > 0 && <View style={s.banner}><Text style={{ color: C.amber, fontWeight: '600' }}>{pending} check-in{pending === 1 ? '' : 's'} waiting for signal. They'll send automatically.</Text></View>}
+      {pending > 0 ? (
+        <View style={[s.banner, { flexDirection: 'row', alignItems: 'center', gap: 10 }]}>
+          <Text style={{ color: C.amber, fontWeight: '600', flex: 1 }}>
+            {q.offline
+              ? `${pending} check-in${pending === 1 ? '' : 's'} saved on this phone. ${pending === 1 ? 'It sends' : 'They send'} as soon as you have signal.`
+              : `${pending} check-in${pending === 1 ? '' : 's'} not sent yet. ${q.problem?.kind === 'unreachable' ? `${q.problem.message} ` : ''}Retrying every minute.`}
+          </Text>
+          {!q.offline && <Btn small title={sending ? 'Sending…' : 'Send now'} disabled={sending} onPress={sendNow} />}
+        </View>
+      ) : q.problem?.kind === 'refused' ? (
+        <View style={[s.banner, { flexDirection: 'row', alignItems: 'center', gap: 10 }]}>
+          <Text style={{ color: C.amber, fontWeight: '600', flex: 1 }}>A saved check-in was not accepted: {q.problem.message}</Text>
+          <Btn small title="OK" onPress={async () => { await clearProblem(); setQ(await queueStatus()); }} />
+        </View>
+      ) : null}
       <View style={{ flex: 1 }}>
-        {lead ? <LeadDetail id={lead} onBack={() => setLead(null)} />
+        {adding ? <AddLead onClose={() => setAdding(false)} onSaved={id => { setAdding(false); setTab('leads'); if (id) setLead(id); }} />
+          : lead ? <LeadDetail id={lead} onBack={() => setLead(null)} />
           : tab === 'day' ? <MyDay onOpenLead={setLead} />
-          : tab === 'leads' ? <Leads onOpenLead={setLead} />
+          : tab === 'leads' ? <Leads onOpenLead={setLead} onAdd={() => setAdding(true)} />
+          : tab === 'expenses' ? <Expenses />
           : <CheckIn onSaved={refreshQueue} />}
       </View>
       <View style={s.tabs} accessibilityRole="tablist">
-        {([['day', 'My day'], ['leads', 'Leads'], ['checkin', 'Check in']] as const).map(([k, l]) => (
-          <Pressable key={k} style={s.tab} onPress={() => { setLead(null); setTab(k); }} accessibilityRole="tab" accessibilityState={{ selected: tab === k }}>
-            <Text style={[s.tabText, tab === k && !lead && { color: C.act, fontWeight: '700' }]}>{l}</Text>
+        {([['day', 'My day'], ['leads', 'Leads'], ['checkin', 'Check in'], ['expenses', 'Expenses']] as const).map(([k, l]) => (
+          <Pressable key={k} style={s.tab} onPress={() => { setLead(null); setAdding(false); setTab(k); }} accessibilityRole="tab" accessibilityState={{ selected: tab === k }}>
+            <Text style={[s.tabText, tab === k && !lead && !adding && { color: C.act, fontWeight: '700' }]}>{l}</Text>
           </Pressable>))}
         <Pressable style={s.tab} onPress={signOut} accessibilityRole="button"><Text style={s.tabText}>Sign out</Text></Pressable>
       </View>
@@ -120,6 +199,7 @@ export default function App() {
   useEffect(() => { session.onSignedOut(() => setMe(null)); session.load().then(x => { setMe(x); setReady(true); }); }, []);
   return (
     <SafeAreaProvider>
+      <KeyboardDoneBar id={KB_MAIN} />
       {!ready ? <View style={{ flex: 1, justifyContent: 'center' }}><ActivityIndicator color={C.act} /></View>
         : me ? <Main onSignOut={() => { session.clear(); setMe(null); }} /> : <Login onDone={setMe} />}
     </SafeAreaProvider>

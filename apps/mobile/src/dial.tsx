@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Alert, Linking, Modal, Text, View } from 'react-native';
+import { Alert, Linking, Text, View } from 'react-native';
 import { api } from './api';
-import { Btn, C, Input } from '../App';
+import { Btn, C, Input, Sheet } from '../App';
 
 /** Click-to-call through the CRM (recorded, logged on the lead). Asks for
  *  the salesperson's number once; falls back to the dialer without a provider. */
@@ -18,11 +18,8 @@ export function useDialer() {
       else Alert.alert('Could not call', e.message);
     }
   }
-  const modal = (
-    <Modal visible={!!ask} transparent animationType="fade" onRequestClose={() => setAsk(null)}>
-      <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,.5)', justifyContent: 'center', padding: 24 }}>
-        <View style={{ backgroundColor: C.surface, borderRadius: 8, padding: 18 }}>
-          <Text style={{ fontSize: 17, fontWeight: '700', marginBottom: 6 }}>Your mobile number</Text>
+  const modal = !ask ? null : (
+    <Sheet title="Your mobile number" onClose={() => setAsk(null)}>
           <Text style={{ color: C.ink2, marginBottom: 12 }}>Calls ring you first, then the buyer, who sees the company number.</Text>
           <Input label="Mobile" value={mine} onChangeText={setMine} keyboardType="phone-pad" />
           <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -32,9 +29,7 @@ export function useDialer() {
               catch (e: any) { Alert.alert('Not saved', e.message); }
             }} /></View>
           </View>
-        </View>
-      </View>
-    </Modal>
+    </Sheet>
   );
   return { call, modal };
 }
